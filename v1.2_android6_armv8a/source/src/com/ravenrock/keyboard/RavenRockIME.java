@@ -3,9 +3,14 @@ package com.ravenrock.keyboard;
 import android.content.SharedPreferences;
 import android.graphics.*;
 import android.inputmethodservice.InputMethodService;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.*;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.widget.*;
 
@@ -15,7 +20,15 @@ public class RavenRockIME extends InputMethodService {
     private LinearLayout rootLayout, topBar;
     private View divider;
     private ImageButton deployBtn;
+    private TextView mirrorBtn;
+
     private boolean isLight = false;
+    private int emptyEnterMode = 0;
+    private boolean autoMirrorEnabled = true;
+    private boolean isMirrorMode = false;
+    private boolean isSyncingMirror = false;
+    private String lastMirroredText = "";
+    private String savedBufferText = "";
 
     @Override
     public View onCreateInputView() {
@@ -26,7 +39,17 @@ public class RavenRockIME extends InputMethodService {
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding((int)(14 * dp), (int)(6 * dp), (int)(8 * dp), (int)(6 * dp));
+        topBar.setPadding((int)(8 * dp), (int)(6 * dp), (int)(8 * dp), (int)(6 * dp));
+
+        mirrorBtn = new TextView(this);
+        mirrorBtn.setText("⇄");
+        mirrorBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        mirrorBtn.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        mirrorBtn.setGravity(Gravity.CENTER);
+        int mSize = (int)(36 * dp);
+        mirrorBtn.setLayoutParams(new LinearLayout.LayoutParams(mSize, mSize));
+        mirrorBtn.setOnClickListener(v -> toggleMirrorMode());
+        topBar.addView(mirrorBtn);
 
         bufferView = new EditText(this);
         bufferView.setBackgroundColor(Color.TRANSPARENT);
@@ -41,11 +64,27 @@ public class RavenRockIME extends InputMethodService {
         bufferView.setFocusable(true);
         bufferView.setFocusableInTouchMode(true);
         bufferView.setHint("Ввод текста...");
-        bufferView.setPadding(0, (int)(4 * dp), (int)(6 * dp), (int)(4 * dp));
+        bufferView.setPadding((int)(4 * dp), (int)(4 * dp), (int)(6 * dp), (int)(4 * dp));
         bufferView.setOnTouchListener((v, event) -> {
             v.getParent().requestDisallowInterceptTouchEvent(true);
             v.requestFocus();
             return false;
+        });
+
+        bufferView.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                if (isSyncingMirror) return;
+                String current = s.toString();
+                if (isMirrorMode) {
+                    if (!current.equals(lastMirroredText)) {
+                        pushBufferToHost(current);
+                    }
+                } else {
+                    savedBufferText = current;
+                }
+            }
         });
 
         topBar.addView(bufferView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -54,7 +93,7 @@ public class RavenRockIME extends InputMethodService {
         deployBtn.setBackgroundColor(Color.TRANSPARENT);
         int btnSize = (int)(40 * dp);
         deployBtn.setLayoutParams(new LinearLayout.LayoutParams(btnSize, btnSize));
-        deployBtn.setOnClickListener(v -> deployText());
+        deployBtn.setOnClickListener(v -> handleTopEnter());
         topBar.addView(deployBtn);
 
         divider = new View(this);
@@ -69,6 +108,7 @@ public class RavenRockIME extends InputMethodService {
                 int end = Math.max(bufferView.getSelectionEnd(), 0);
                 bufferView.getText().replace(Math.min(start, end), Math.max(start, end), t);
             }
+
             @Override public void onBackspace() {
                 int len = bufferView.length();
                 if (len > 0) {
@@ -79,7 +119,7 @@ public class RavenRockIME extends InputMethodService {
                     } else if (start > 0) {
                         bufferView.getText().delete(start - 1, start);
                     }
-                } else {
+                } else if (!isMirrorMode) {
                     InputConnection ic = getCurrentInputConnection();
                     if (ic != null) {
                         CharSequence sel = ic.getSelectedText(0);
@@ -91,9 +131,17 @@ public class RavenRockIME extends InputMethodService {
                     }
                 }
             }
+
             @Override public void onEnter() {
+                if (isMirrorMode) {
+                    sendDefaultEditorAction(true);
+                    return;
+                }
                 if (bufferView.length() > 0) {
                     onText("\n");
+                } else if (emptyEnterMode == 2) {
+                    InputConnection ic = getCurrentInputConnection();
+                    if (ic != null) ic.commitText("\n", 1);
                 } else {
                     sendDefaultEditorAction(true);
                 }
@@ -103,21 +151,49 @@ public class RavenRockIME extends InputMethodService {
         rootLayout.addView(topBar);
         rootLayout.addView(divider);
         rootLayout.addView(kbView);
+        restoreSavedBuffer();
         applyTheme();
         return rootLayout;
     }
 
     @Override
-    public void onStartInputView(android.view.inputmethod.EditorInfo info, boolean restarting) {
+    public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
+        loadPrefs();
+        if (isMirrorMode) {
+            isMirrorMode = false;
+            restoreSavedBuffer();
+        } else if (bufferView != null && bufferView.length() == 0 && savedBufferText.length() > 0) {
+            restoreSavedBuffer();
+        }
         applyTheme();
-        if (bufferView != null) bufferView.requestFocus();
+        if (bufferView != null) {
+            bufferView.requestFocus();
+            if (autoMirrorEnabled && savedBufferText.length() == 0 && info != null) {
+                final boolean isUrl = (info.inputType & InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_URI;
+                bufferView.postDelayed(() -> {
+                    if (!isMirrorMode && savedBufferText.length() == 0 && bufferView.length() == 0) {
+                        HostSnapshot snap = readHostText();
+                        if ((snap.text != null && snap.text.length() > 0) || isUrl) {
+                            enterMirrorModeWithSnapshot(snap);
+                            applyTheme();
+                        }
+                    }
+                }, 150);
+            }
+        }
     }
 
     @Override
-    public boolean onEvaluateFullscreenMode() {
-        return false;
+    public void onFinishInputView(boolean finishingInput) {
+        if (isMirrorMode) {
+            isMirrorMode = false;
+            restoreSavedBuffer();
+        }
+        super.onFinishInputView(finishingInput);
     }
+
+    @Override public boolean onEvaluateFullscreenMode() { return false; }
 
     @Override
     public void onComputeInsets(Insets outInsets) {
@@ -128,24 +204,42 @@ public class RavenRockIME extends InputMethodService {
         outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_FRAME;
     }
 
-    private void applyTheme() {
+    private void restoreSavedBuffer() {
+        isSyncingMirror = true;
+        try {
+            if (bufferView != null) {
+                bufferView.setText(savedBufferText);
+                bufferView.setSelection(savedBufferText.length());
+            }
+        } finally {
+            isSyncingMirror = false;
+        }
+    }
+
+    private void loadPrefs() {
         SharedPreferences p = getSharedPreferences("ravenrock_prefs", 0);
         isLight = p.getBoolean("light_theme", false);
-        if (kbView != null) {
-            kbView.isLight = isLight;
-            kbView.invalidate();
-        }
+        emptyEnterMode = p.getInt("empty_enter_mode", 0);
+        autoMirrorEnabled = p.getBoolean("auto_mirror", true);
+    }
+
+    private void applyTheme() {
+        loadPrefs();
+        if (kbView != null) { kbView.isLight = isLight; kbView.invalidate(); }
         int barBg = isLight ? 0xFFFFFFFF : 0xFF000000;
         int fg = isLight ? 0xFF111113 : 0xFFF2F2F5;
         int hint = isLight ? 0xFF8E8E93 : 0xFF636366;
+        int accent = 0xFFFF8C00;
         if (topBar != null) topBar.setBackgroundColor(barBg);
+        if (mirrorBtn != null) mirrorBtn.setTextColor(isMirrorMode ? accent : hint);
         if (bufferView != null) {
             bufferView.setTextColor(fg);
-            bufferView.setHintTextColor(hint);
+            bufferView.setHintTextColor(isMirrorMode ? accent : hint);
+            bufferView.setHint(isMirrorMode ? "Зеркало поля..." : "Ввод текста...");
             bufferView.setHighlightColor(0x55FF8C00);
         }
-        if (divider != null) divider.setBackgroundColor(isLight ? 0xFFE5E5EA : 0xFF1C1C1E);
-        if (deployBtn != null) deployBtn.setImageBitmap(createArrowBitmap(fg));
+        if (divider != null) divider.setBackgroundColor(isMirrorMode ? accent : (isLight ? 0xFFE5E5EA : 0xFF1C1C1E));
+        if (deployBtn != null) deployBtn.setImageBitmap(createArrowBitmap(isMirrorMode ? accent : fg));
     }
 
     private Bitmap createArrowBitmap(int color) {
@@ -153,23 +247,94 @@ public class RavenRockIME extends InputMethodService {
         Bitmap bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(color);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(s * 0.08f);
-        p.setStrokeCap(Paint.Cap.ROUND);
-        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setColor(color); p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(s * 0.08f); p.setStrokeCap(Paint.Cap.ROUND); p.setStrokeJoin(Paint.Join.ROUND);
         c.drawLine(s * 0.5f, s * 0.8f, s * 0.5f, s * 0.22f, p);
         c.drawLine(s * 0.5f, s * 0.22f, s * 0.26f, s * 0.46f, p);
         c.drawLine(s * 0.5f, s * 0.22f, s * 0.74f, s * 0.46f, p);
         return bmp;
     }
 
-    private void deployText() {
+    private void handleTopEnter() {
         InputConnection ic = getCurrentInputConnection();
-        String txt = bufferView.getText().toString();
-        if (ic != null && txt.length() > 0) {
-            ic.commitText(txt, 1);
-            bufferView.setText("");
+        if (isMirrorMode) {
+            if (ic != null) ic.finishComposingText();
+            sendDefaultEditorAction(true);
+            isMirrorMode = false;
+            restoreSavedBuffer();
+            applyTheme();
+            return;
         }
+        String txt = bufferView.getText().toString();
+        if (txt.length() > 0 && ic != null) {
+            ic.commitText(txt, 1);
+            savedBufferText = "";
+            restoreSavedBuffer();
+        } else if (emptyEnterMode == 1 && ic != null) {
+            ic.commitText("\n", 1);
+        }
+    }
+
+    private static class HostSnapshot {
+        final String text; final int cursor;
+        HostSnapshot(String text, int cursor) { this.text = text; this.cursor = cursor; }
+    }
+
+    private HostSnapshot readHostText() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return new HostSnapshot("", 0);
+        ExtractedTextRequest req = new ExtractedTextRequest();
+        req.hintMaxChars = 10000; req.hintMaxLines = 100;
+        ExtractedText et = ic.getExtractedText(req, 0);
+        if (et != null && et.text != null && et.text.length() > 0) {
+            String full = et.text.toString();
+            return new HostSnapshot(full, Math.max(0, Math.min(et.selectionEnd, full.length())));
+        }
+        CharSequence b = ic.getTextBeforeCursor(4000, 0);
+        CharSequence s = ic.getSelectedText(0);
+        CharSequence a = ic.getTextAfterCursor(4000, 0);
+        String bs = b != null ? b.toString() : "";
+        String ss = s != null ? s.toString() : "";
+        String as = a != null ? a.toString() : "";
+        return new HostSnapshot(bs + ss + as, bs.length() + ss.length());
+    }
+
+    private void toggleMirrorMode() {
+        if (isMirrorMode) {
+            isMirrorMode = false;
+            restoreSavedBuffer();
+        } else {
+            enterMirrorModeWithSnapshot(readHostText());
+        }
+        applyTheme();
+    }
+
+    private void enterMirrorModeWithSnapshot(HostSnapshot snap) {
+        isMirrorMode = true; isSyncingMirror = true;
+        try {
+            String txt = snap.text != null ? snap.text : "";
+            lastMirroredText = txt;
+            bufferView.setText(txt);
+            bufferView.setSelection(Math.max(0, Math.min(snap.cursor, txt.length())));
+        } finally { isSyncingMirror = false; }
+    }
+
+    private void pushBufferToHost(String newText) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        lastMirroredText = newText;
+        ic.beginBatchEdit();
+        try {
+            ExtractedText et = ic.getExtractedText(new ExtractedTextRequest(), 0);
+            if (et != null && et.text != null) {
+                ic.setSelection(0, et.text.length());
+                ic.commitText(newText, 1);
+            } else {
+                CharSequence b = ic.getTextBeforeCursor(4000, 0);
+                CharSequence a = ic.getTextAfterCursor(4000, 0);
+                ic.deleteSurroundingText(b != null ? b.length() : 0, a != null ? a.length() : 0);
+                ic.commitText(newText, 1);
+            }
+        } finally { ic.endBatchEdit(); }
     }
 }
