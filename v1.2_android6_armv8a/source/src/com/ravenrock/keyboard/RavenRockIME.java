@@ -146,7 +146,11 @@ public class RavenRockIME extends InputMethodService {
 
             @Override public void onEnter() {
                 if (isMirrorMode) {
-                    sendDefaultEditorAction(true);
+                    if (emptyEnterMode == 2) {
+                        onText("\n");
+                    } else {
+                        sendDefaultEditorAction(true);
+                    }
                     return;
                 }
                 if (bufferView.length() > 0) {
