@@ -330,7 +330,6 @@ public class RavenRockIME extends InputMethodService {
         InputConnection ic = getCurrentInputConnection();
         if (isMirrorMode) {
             syncMirrorCursorToHost();
-            if (emptyEnterMode == 2) return;
             sendDefaultEditorAction(true);
             isMirrorMode = false;
             restoreSavedBuffer();
