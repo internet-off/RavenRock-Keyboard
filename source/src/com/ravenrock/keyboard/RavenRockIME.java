@@ -28,6 +28,9 @@ public class RavenRockIME extends InputMethodService {
     private boolean defaultMirrorMode = false;
     private boolean isMirrorMode = false;
     private boolean isSyncingMirror = false;
+    private boolean isPushingToHost = false;
+    private long lastPushTime = 0;
+    private boolean internalFocus = false;
     private String lastMirroredText = "";
     private String savedBufferText = "";
 
@@ -69,6 +72,7 @@ public class RavenRockIME extends InputMethodService {
         bufferView.setOnTouchListener((v, event) -> {
             v.getParent().requestDisallowInterceptTouchEvent(true);
             v.requestFocus();
+            internalFocus = true;
             return false;
         });
 
@@ -87,7 +91,6 @@ public class RavenRockIME extends InputMethodService {
                 }
             }
         });
-
         topBar.addView(bufferView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         deployBtn = new ImageButton(this);
@@ -104,6 +107,7 @@ public class RavenRockIME extends InputMethodService {
         kbView.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int)(228 * dp)));
         kbView.listener = new RavenRockView.Listener() {
             @Override public void onText(String t) {
+                internalFocus = true;
                 bufferView.requestFocus();
                 int start = Math.max(bufferView.getSelectionStart(), 0);
                 int end = Math.max(bufferView.getSelectionEnd(), 0);
@@ -111,8 +115,8 @@ public class RavenRockIME extends InputMethodService {
             }
 
             @Override public void onBackspace() {
+                InputConnection ic = getCurrentInputConnection();
                 if (isMirrorMode) {
-                    InputConnection ic = getCurrentInputConnection();
                     if (ic != null) {
                         CharSequence sel = ic.getSelectedText(0);
                         if (sel != null && sel.length() > 0) {
@@ -121,26 +125,29 @@ public class RavenRockIME extends InputMethodService {
                             return;
                         }
                     }
+                    deleteInBuffer();
+                    return;
                 }
-                int len = bufferView.length();
-                if (len > 0) {
-                    int start = Math.max(bufferView.getSelectionStart(), 0);
-                    int end = Math.max(bufferView.getSelectionEnd(), 0);
-                    if (start != end) {
-                        bufferView.getText().delete(Math.min(start, end), Math.max(start, end));
-                    } else if (start > 0) {
-                        bufferView.getText().delete(start - 1, start);
+                int start = Math.max(bufferView.getSelectionStart(), 0);
+                int end = Math.max(bufferView.getSelectionEnd(), 0);
+                if (start != end) {
+                    bufferView.getText().delete(Math.min(start, end), Math.max(start, end));
+                    return;
+                }
+                if (ic != null) {
+                    CharSequence sel = ic.getSelectedText(0);
+                    if (sel != null && sel.length() > 0) {
+                        ic.commitText("", 1);
+                        internalFocus = false;
+                        return;
                     }
-                } else if (!isMirrorMode) {
-                    InputConnection ic = getCurrentInputConnection();
-                    if (ic != null) {
-                        CharSequence sel = ic.getSelectedText(0);
-                        if (sel != null && sel.length() > 0) {
-                            ic.commitText("", 1);
-                        } else {
-                            ic.deleteSurroundingText(1, 0);
-                        }
-                    }
+                }
+                if (internalFocus && bufferView.length() > 0) {
+                    deleteInBuffer();
+                } else if (ic != null) {
+                    ic.deleteSurroundingText(1, 0);
+                } else if (bufferView.length() > 0) {
+                    deleteInBuffer();
                 }
             }
 
@@ -149,11 +156,12 @@ public class RavenRockIME extends InputMethodService {
                     if (emptyEnterMode == 2) {
                         onText("\n");
                     } else {
+                        syncMirrorCursorToHost();
                         sendDefaultEditorAction(true);
                     }
                     return;
                 }
-                if (bufferView.length() > 0) {
+                if (internalFocus) {
                     onText("\n");
                 } else if (emptyEnterMode == 2) {
                     InputConnection ic = getCurrentInputConnection();
@@ -172,10 +180,20 @@ public class RavenRockIME extends InputMethodService {
         return rootLayout;
     }
 
+    private void deleteInBuffer() {
+        int start = Math.max(bufferView.getSelectionStart(), 0);
+        int end = Math.max(bufferView.getSelectionEnd(), 0);
+        if (start != end) {
+            bufferView.getText().delete(Math.min(start, end), Math.max(start, end));
+        } else if (start > 0) {
+            bufferView.getText().delete(start - 1, start);
+        }
+    }
     @Override
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
         loadPrefs();
+        internalFocus = false;
         if (defaultMirrorMode && savedBufferText.length() == 0) {
             enterMirrorModeWithSnapshot(readHostText());
         } else if (isMirrorMode) {
@@ -203,11 +221,40 @@ public class RavenRockIME extends InputMethodService {
     }
 
     @Override
+    public void onUpdateSelection(int oldSelStart, int oldSelEnd, int newSelStart, int newSelEnd, int candidatesStart, int candidatesEnd) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd);
+        if (!isMirrorMode) {
+            internalFocus = false;
+            return;
+        }
+        if (isPushingToHost || System.currentTimeMillis() - lastPushTime < 150) return;
+        if (bufferView == null || newSelStart < 0) return;
+        HostSnapshot snap = readHostText();
+        String hostTxt = snap.text != null ? snap.text : "";
+        String bufTxt = bufferView.getText().toString();
+        isSyncingMirror = true;
+        try {
+            if (!hostTxt.equals(bufTxt)) {
+                lastMirroredText = hostTxt;
+                bufferView.setText(hostTxt);
+            }
+            int maxLen = bufferView.length();
+            int s = Math.max(0, Math.min(newSelStart, maxLen));
+            int e = Math.max(0, Math.min(newSelEnd >= 0 ? newSelEnd : s, maxLen));
+            bufferView.setSelection(s, e);
+        } finally {
+            isSyncingMirror = false;
+        }
+    }
+
+    @Override
     public void onFinishInputView(boolean finishingInput) {
         if (isMirrorMode) {
+            syncMirrorCursorToHost();
             isMirrorMode = false;
             restoreSavedBuffer();
         }
+        internalFocus = false;
         super.onFinishInputView(finishingInput);
     }
 
@@ -229,9 +276,7 @@ public class RavenRockIME extends InputMethodService {
                 bufferView.setText(savedBufferText);
                 bufferView.setSelection(savedBufferText.length());
             }
-        } finally {
-            isSyncingMirror = false;
-        }
+        } finally { isSyncingMirror = false; }
     }
 
     private void loadPrefs() {
@@ -260,7 +305,6 @@ public class RavenRockIME extends InputMethodService {
         if (divider != null) divider.setBackgroundColor(isMirrorMode ? accent : (isLight ? 0xFFE5E5EA : 0xFF1C1C1E));
         if (deployBtn != null) deployBtn.setImageBitmap(createArrowBitmap(isMirrorMode ? accent : fg));
     }
-
     private Bitmap createArrowBitmap(int color) {
         int s = (int)(28 * getResources().getDisplayMetrics().density);
         Bitmap bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
@@ -274,10 +318,19 @@ public class RavenRockIME extends InputMethodService {
         return bmp;
     }
 
+    private void syncMirrorCursorToHost() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null || bufferView == null) return;
+        int pos = Math.max(0, Math.min(bufferView.getSelectionEnd(), bufferView.length()));
+        ic.finishComposingText();
+        ic.setSelection(pos, pos);
+    }
+
     private void handleTopEnter() {
         InputConnection ic = getCurrentInputConnection();
         if (isMirrorMode) {
-            if (ic != null) ic.finishComposingText();
+            syncMirrorCursorToHost();
+            if (emptyEnterMode == 2) return;
             sendDefaultEditorAction(true);
             isMirrorMode = false;
             restoreSavedBuffer();
@@ -288,6 +341,7 @@ public class RavenRockIME extends InputMethodService {
         if (txt.length() > 0 && ic != null) {
             ic.commitText(txt, 1);
             savedBufferText = "";
+            internalFocus = false;
             restoreSavedBuffer();
         } else if (emptyEnterMode == 1 && ic != null) {
             ic.commitText("\n", 1);
@@ -303,7 +357,7 @@ public class RavenRockIME extends InputMethodService {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return new HostSnapshot("", 0);
         ExtractedTextRequest req = new ExtractedTextRequest();
-        req.hintMaxChars = 10000; req.hintMaxLines = 100;
+        req.hintMaxChars = 100000; req.hintMaxLines = 1000;
         ExtractedText et = ic.getExtractedText(req, 0);
         if (et != null && et.text != null && et.text.length() > 0) {
             String full = et.text.toString();
@@ -320,6 +374,7 @@ public class RavenRockIME extends InputMethodService {
 
     private void toggleMirrorMode() {
         if (isMirrorMode) {
+            syncMirrorCursorToHost();
             isMirrorMode = false;
             restoreSavedBuffer();
         } else {
@@ -341,19 +396,34 @@ public class RavenRockIME extends InputMethodService {
     private void pushBufferToHost(String newText) {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
+        String oldText = lastMirroredText != null ? lastMirroredText : "";
         lastMirroredText = newText;
+        int oldLen = oldText.length(), newLen = newText.length();
+        int prefix = 0;
+        while (prefix < oldLen && prefix < newLen && oldText.charAt(prefix) == newText.charAt(prefix)) prefix++;
+        int suffix = 0;
+        while (suffix < (oldLen - prefix) && suffix < (newLen - prefix)
+                && oldText.charAt(oldLen - 1 - suffix) == newText.charAt(newLen - 1 - suffix)) suffix++;
+        String delta = newText.substring(prefix, newLen - suffix);
+        isPushingToHost = true;
+        lastPushTime = System.currentTimeMillis();
         ic.beginBatchEdit();
         try {
-            ExtractedText et = ic.getExtractedText(new ExtractedTextRequest(), 0);
-            if (et != null && et.text != null) {
-                ic.setSelection(0, et.text.length());
-                ic.commitText(newText, 1);
+            if (ic.setSelection(prefix, oldLen - suffix)) {
+                ic.commitText(delta, 1);
             } else {
-                CharSequence b = ic.getTextBeforeCursor(4000, 0);
-                CharSequence a = ic.getTextAfterCursor(4000, 0);
-                ic.deleteSurroundingText(b != null ? b.length() : 0, a != null ? a.length() : 0);
-                ic.commitText(newText, 1);
+                ExtractedTextRequest req = new ExtractedTextRequest();
+                req.hintMaxChars = 100000;
+                ExtractedText et = ic.getExtractedText(req, 0);
+                if (et != null && et.text != null) {
+                    ic.setSelection(0, et.text.length());
+                    ic.commitText(newText, 1);
+                }
             }
-        } finally { ic.endBatchEdit(); }
+        } finally {
+            ic.endBatchEdit();
+            isPushingToHost = false;
+            lastPushTime = System.currentTimeMillis();
+        }
     }
 }
