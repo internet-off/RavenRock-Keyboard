@@ -25,6 +25,7 @@ public class RavenRockIME extends InputMethodService {
     private boolean isLight = false;
     private int emptyEnterMode = 0;
     private boolean autoMirrorEnabled = true;
+    private boolean defaultMirrorMode = false;
     private boolean isMirrorMode = false;
     private boolean isSyncingMirror = false;
     private String lastMirroredText = "";
@@ -110,6 +111,17 @@ public class RavenRockIME extends InputMethodService {
             }
 
             @Override public void onBackspace() {
+                if (isMirrorMode) {
+                    InputConnection ic = getCurrentInputConnection();
+                    if (ic != null) {
+                        CharSequence sel = ic.getSelectedText(0);
+                        if (sel != null && sel.length() > 0) {
+                            ic.commitText("", 1);
+                            enterMirrorModeWithSnapshot(readHostText());
+                            return;
+                        }
+                    }
+                }
                 int len = bufferView.length();
                 if (len > 0) {
                     int start = Math.max(bufferView.getSelectionStart(), 0);
@@ -160,7 +172,9 @@ public class RavenRockIME extends InputMethodService {
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
         loadPrefs();
-        if (isMirrorMode) {
+        if (defaultMirrorMode && savedBufferText.length() == 0) {
+            enterMirrorModeWithSnapshot(readHostText());
+        } else if (isMirrorMode) {
             isMirrorMode = false;
             restoreSavedBuffer();
         } else if (bufferView != null && bufferView.length() == 0 && savedBufferText.length() > 0) {
@@ -221,6 +235,7 @@ public class RavenRockIME extends InputMethodService {
         isLight = p.getBoolean("light_theme", false);
         emptyEnterMode = p.getInt("empty_enter_mode", 0);
         autoMirrorEnabled = p.getBoolean("auto_mirror", true);
+        defaultMirrorMode = p.getBoolean("default_mirror_mode", false);
     }
 
     private void applyTheme() {

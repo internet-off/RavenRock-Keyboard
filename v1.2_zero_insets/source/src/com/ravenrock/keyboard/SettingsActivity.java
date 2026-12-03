@@ -61,6 +61,16 @@ public class SettingsActivity extends Activity {
         );
         l.addView(rgE);
 
+        l.addView(hdr("Режим работы по умолчанию", 48));
+        RadioGroup rgM = new RadioGroup(this);
+        rgM.addView(rad("Обычный (буфер текста)", 20, tint));
+        rgM.addView(rad("Зеркало поля ввода", 21, tint));
+        rgM.check(p.getBoolean("default_mirror_mode", false) ? 21 : 20);
+        rgM.setOnCheckedChangeListener((g, id) ->
+            p.edit().putBoolean("default_mirror_mode", id == 21).apply()
+        );
+        l.addView(rgM);
+
         l.addView(hdr("Поля под клавиатурой (ссылки / текст)", 48));
         CheckBox cb = new CheckBox(this);
         cb.setText("Авто-зеркало при тапе в непустое поле");
