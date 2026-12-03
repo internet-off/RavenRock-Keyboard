@@ -49,28 +49,6 @@ public class SettingsActivity extends Activity {
         rgT.setOnCheckedChangeListener((g, id) -> p.edit().putBoolean("light_theme", id == 2).apply());
         l.addView(rgT);
 
-        l.addView(hdr("Enter при пустом поле клавиатуры", 48));
-        RadioGroup rgE = new RadioGroup(this);
-        rgE.addView(rad("Стандартно (действие формы)", 10, tint));
-        rgE.addView(rad("Верхний Enter (стрелка) — перенос строки", 11, tint));
-        rgE.addView(rad("Нижний Enter (клавиатура) — перенос строки", 12, tint));
-        int em = p.getInt("empty_enter_mode", 0);
-        rgE.check(em == 1 ? 11 : (em == 2 ? 12 : 10));
-        rgE.setOnCheckedChangeListener((g, id) ->
-            p.edit().putInt("empty_enter_mode", id == 11 ? 1 : (id == 12 ? 2 : 0)).apply()
-        );
-        l.addView(rgE);
-
-        l.addView(hdr("Режим работы по умолчанию", 48));
-        RadioGroup rgM = new RadioGroup(this);
-        rgM.addView(rad("Обычный (буфер текста)", 20, tint));
-        rgM.addView(rad("Зеркало поля ввода", 21, tint));
-        rgM.check(p.getBoolean("default_mirror_mode", false) ? 21 : 20);
-        rgM.setOnCheckedChangeListener((g, id) ->
-            p.edit().putBoolean("default_mirror_mode", id == 21).apply()
-        );
-        l.addView(rgM);
-
         l.addView(hdr("Поля под клавиатурой (ссылки / текст)", 48));
         CheckBox cb = new CheckBox(this);
         cb.setText("Авто-зеркало при тапе в непустое поле");
@@ -82,16 +60,6 @@ public class SettingsActivity extends Activity {
         cb.setOnCheckedChangeListener((b, c) -> p.edit().putBoolean("auto_mirror", c).apply());
         l.addView(cb);
 
-        CheckBox cbKeep = new CheckBox(this);
-        cbKeep.setText("Верхний Enter из «Зеркала» сохраняет текст в буфер");
-        cbKeep.setTextColor(0xFFF2F2F5);
-        cbKeep.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        cbKeep.setButtonTintList(tint);
-        cbKeep.setPadding(16, 16, 0, 16);
-        cbKeep.setChecked(p.getBoolean("mirror_enter_to_buffer", false));
-        cbKeep.setOnCheckedChangeListener((b, c) -> p.edit().putBoolean("mirror_enter_to_buffer", c).commit());
-        l.addView(cbKeep);
-
         CheckBox cbMin = new CheckBox(this);
         cbMin.setText("Скрыть верхнее поле (только клавиатура)");
         cbMin.setTextColor(0xFFF2F2F5);
@@ -101,6 +69,16 @@ public class SettingsActivity extends Activity {
         cbMin.setChecked(p.getBoolean("hide_top_bar", false));
         cbMin.setOnCheckedChangeListener((b, c) -> p.edit().putBoolean("hide_top_bar", c).commit());
         l.addView(cbMin);
+
+        CheckBox cbInsets = new CheckBox(this);
+        cbInsets.setText("Отключить плавающий режим (сжимать экран)");
+        cbInsets.setTextColor(0xFFF2F2F5);
+        cbInsets.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        cbInsets.setButtonTintList(tint);
+        cbInsets.setPadding(16, 16, 0, 16);
+        cbInsets.setChecked(p.getBoolean("disable_zero_insets", false));
+        cbInsets.setOnCheckedChangeListener((b, c) -> p.edit().putBoolean("disable_zero_insets", c).commit());
+        l.addView(cbInsets);
 
         int blue = 0xFF4285F4;
         TextView b1 = new TextView(this);

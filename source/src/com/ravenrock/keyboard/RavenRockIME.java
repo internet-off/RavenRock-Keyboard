@@ -23,11 +23,11 @@ public class RavenRockIME extends InputMethodService {
     private TextView mirrorBtn;
 
     private boolean isLight = false;
-    private int emptyEnterMode = 0;
     private boolean autoMirrorEnabled = true;
     private boolean defaultMirrorMode = false;
     private boolean mirrorEnterToBuffer = false;
     private boolean hideTopBar = false;
+    private boolean disableZeroInsets = false;
     private boolean isMirrorMode = false;
     private boolean isSyncingMirror = false;
     private boolean isPushingToHost = false;
@@ -161,22 +161,11 @@ public class RavenRockIME extends InputMethodService {
             }
 
             @Override public void onEnter() {
-                if (isMirrorMode) {
-                    if (emptyEnterMode == 2) {
-                        onText("\n");
-                    } else {
-                        syncMirrorCursorToHost();
-                        sendDefaultEditorAction(true);
-                    }
-                    return;
-                }
-                if (internalFocus) {
+                if (isMirrorMode || internalFocus) {
                     onText("\n");
-                } else if (emptyEnterMode == 2) {
+                } else {
                     InputConnection ic = getCurrentInputConnection();
                     if (ic != null) ic.commitText("\n", 1);
-                } else {
-                    sendDefaultEditorAction(true);
                 }
             }
         };
@@ -272,6 +261,7 @@ public class RavenRockIME extends InputMethodService {
     @Override
     public void onComputeInsets(Insets outInsets) {
         super.onComputeInsets(outInsets);
+        if (disableZeroInsets) return;
         int h = getWindow().getWindow().getDecorView().getHeight();
         outInsets.contentTopInsets = h;
         outInsets.visibleTopInsets = h;
@@ -293,11 +283,11 @@ public class RavenRockIME extends InputMethodService {
     private void loadPrefs() {
         SharedPreferences p = getSharedPreferences("ravenrock_prefs", 0);
         isLight = p.getBoolean("light_theme", false);
-        emptyEnterMode = p.getInt("empty_enter_mode", 0);
         autoMirrorEnabled = p.getBoolean("auto_mirror", true);
-        defaultMirrorMode = p.getBoolean("default_mirror_mode", false);
+        defaultMirrorMode = true;
         mirrorEnterToBuffer = getSharedPreferences("ravenrock_prefs", 4).getBoolean("mirror_enter_to_buffer", false);
         hideTopBar = getSharedPreferences("ravenrock_prefs", 4).getBoolean("hide_top_bar", false);
+        disableZeroInsets = getSharedPreferences("ravenrock_prefs", 4).getBoolean("disable_zero_insets", false);
     }
 
     private void applyTheme() {
@@ -344,7 +334,7 @@ public class RavenRockIME extends InputMethodService {
         InputConnection ic = getCurrentInputConnection();
         if (isMirrorMode) {
             syncMirrorCursorToHost();
-            if (getSharedPreferences("ravenrock_prefs", 4).getBoolean("mirror_enter_to_buffer", false)) {
+            if (true) {
                 savedBufferText = bufferView.getText().toString();
                 savedBufferCursor = Math.max(0, Math.min(bufferView.getSelectionEnd(), savedBufferText.length()));
                 stagedBaseText = savedBufferText;
@@ -378,8 +368,10 @@ public class RavenRockIME extends InputMethodService {
             savedBufferCursor = -1;
             internalFocus = false;
             restoreSavedBuffer();
-        } else if (emptyEnterMode == 1 && ic != null) {
-            ic.commitText("\n", 1);
+        } else {
+            if (!sendDefaultEditorAction(true)) {
+                sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER);
+            }
         }
     }
 
