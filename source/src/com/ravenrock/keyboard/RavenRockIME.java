@@ -26,6 +26,8 @@ public class RavenRockIME extends InputMethodService {
     private int emptyEnterMode = 0;
     private boolean autoMirrorEnabled = true;
     private boolean defaultMirrorMode = false;
+    private boolean mirrorEnterToBuffer = false;
+    private boolean hideTopBar = false;
     private boolean isMirrorMode = false;
     private boolean isSyncingMirror = false;
     private boolean isPushingToHost = false;
@@ -33,6 +35,8 @@ public class RavenRockIME extends InputMethodService {
     private boolean internalFocus = false;
     private String lastMirroredText = "";
     private String savedBufferText = "";
+    private int savedBufferCursor = -1;
+    private String stagedBaseText = null;
 
     @Override
     public View onCreateInputView() {
@@ -107,6 +111,11 @@ public class RavenRockIME extends InputMethodService {
         kbView.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int)(228 * dp)));
         kbView.listener = new RavenRockView.Listener() {
             @Override public void onText(String t) {
+                if (hideTopBar) {
+                    InputConnection ic = getCurrentInputConnection();
+                    if (ic != null) ic.commitText(t, 1);
+                    return;
+                }
                 internalFocus = true;
                 bufferView.requestFocus();
                 int start = Math.max(bufferView.getSelectionStart(), 0);
@@ -194,7 +203,7 @@ public class RavenRockIME extends InputMethodService {
         super.onStartInputView(info, restarting);
         loadPrefs();
         internalFocus = false;
-        if (defaultMirrorMode && savedBufferText.length() == 0) {
+        if (hideTopBar) { isMirrorMode = false; } else if (defaultMirrorMode && savedBufferText.length() == 0) {
             enterMirrorModeWithSnapshot(readHostText());
         } else if (isMirrorMode) {
             isMirrorMode = false;
@@ -205,7 +214,7 @@ public class RavenRockIME extends InputMethodService {
         applyTheme();
         if (bufferView != null) {
             bufferView.requestFocus();
-            if (autoMirrorEnabled && savedBufferText.length() == 0 && info != null) {
+            if (!hideTopBar && autoMirrorEnabled && savedBufferText.length() == 0 && info != null) {
                 final boolean isUrl = (info.inputType & InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_URI;
                 bufferView.postDelayed(() -> {
                     if (!isMirrorMode && savedBufferText.length() == 0 && bufferView.length() == 0) {
@@ -274,7 +283,9 @@ public class RavenRockIME extends InputMethodService {
         try {
             if (bufferView != null) {
                 bufferView.setText(savedBufferText);
-                bufferView.setSelection(savedBufferText.length());
+                int pos = (savedBufferCursor >= 0 && savedBufferCursor <= savedBufferText.length())
+                        ? savedBufferCursor : savedBufferText.length();
+                bufferView.setSelection(pos);
             }
         } finally { isSyncingMirror = false; }
     }
@@ -285,6 +296,8 @@ public class RavenRockIME extends InputMethodService {
         emptyEnterMode = p.getInt("empty_enter_mode", 0);
         autoMirrorEnabled = p.getBoolean("auto_mirror", true);
         defaultMirrorMode = p.getBoolean("default_mirror_mode", false);
+        mirrorEnterToBuffer = getSharedPreferences("ravenrock_prefs", 4).getBoolean("mirror_enter_to_buffer", false);
+        hideTopBar = getSharedPreferences("ravenrock_prefs", 4).getBoolean("hide_top_bar", false);
     }
 
     private void applyTheme() {
@@ -294,7 +307,7 @@ public class RavenRockIME extends InputMethodService {
         int fg = isLight ? 0xFF111113 : 0xFFF2F2F5;
         int hint = isLight ? 0xFF8E8E93 : 0xFF636366;
         int accent = 0xFFFF8C00;
-        if (topBar != null) topBar.setBackgroundColor(barBg);
+        if (topBar != null) { topBar.setVisibility(hideTopBar ? View.GONE : View.VISIBLE); topBar.setBackgroundColor(barBg); }
         if (mirrorBtn != null) mirrorBtn.setTextColor(isMirrorMode ? accent : hint);
         if (bufferView != null) {
             bufferView.setTextColor(fg);
@@ -302,6 +315,7 @@ public class RavenRockIME extends InputMethodService {
             bufferView.setHint(isMirrorMode ? "Зеркало поля..." : "Ввод текста...");
             bufferView.setHighlightColor(0x55FF8C00);
         }
+        if (divider != null) divider.setVisibility(hideTopBar ? View.GONE : View.VISIBLE);
         if (divider != null) divider.setBackgroundColor(isMirrorMode ? accent : (isLight ? 0xFFE5E5EA : 0xFF1C1C1E));
         if (deployBtn != null) deployBtn.setImageBitmap(createArrowBitmap(isMirrorMode ? accent : fg));
     }
@@ -330,16 +344,38 @@ public class RavenRockIME extends InputMethodService {
         InputConnection ic = getCurrentInputConnection();
         if (isMirrorMode) {
             syncMirrorCursorToHost();
+            if (getSharedPreferences("ravenrock_prefs", 4).getBoolean("mirror_enter_to_buffer", false)) {
+                savedBufferText = bufferView.getText().toString();
+                savedBufferCursor = Math.max(0, Math.min(bufferView.getSelectionEnd(), savedBufferText.length()));
+                stagedBaseText = savedBufferText;
+                isMirrorMode = false;
+                restoreSavedBuffer();
+                internalFocus = true;
+                applyTheme();
+                return;
+            }
             sendDefaultEditorAction(true);
             isMirrorMode = false;
+            savedBufferCursor = -1;
+            stagedBaseText = null;
             restoreSavedBuffer();
             applyTheme();
             return;
         }
         String txt = bufferView.getText().toString();
         if (txt.length() > 0 && ic != null) {
-            ic.commitText(txt, 1);
+            if (stagedBaseText != null) {
+                int targetCursor = Math.max(0, Math.min(bufferView.getSelectionEnd(), txt.length()));
+                lastMirroredText = stagedBaseText;
+                pushBufferToHost(txt);
+                ic.finishComposingText();
+                ic.setSelection(targetCursor, targetCursor);
+                stagedBaseText = null;
+            } else {
+                ic.commitText(txt, 1);
+            }
             savedBufferText = "";
+            savedBufferCursor = -1;
             internalFocus = false;
             restoreSavedBuffer();
         } else if (emptyEnterMode == 1 && ic != null) {

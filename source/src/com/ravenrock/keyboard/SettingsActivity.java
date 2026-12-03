@@ -82,6 +82,26 @@ public class SettingsActivity extends Activity {
         cb.setOnCheckedChangeListener((b, c) -> p.edit().putBoolean("auto_mirror", c).apply());
         l.addView(cb);
 
+        CheckBox cbKeep = new CheckBox(this);
+        cbKeep.setText("Верхний Enter из «Зеркала» сохраняет текст в буфер");
+        cbKeep.setTextColor(0xFFF2F2F5);
+        cbKeep.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        cbKeep.setButtonTintList(tint);
+        cbKeep.setPadding(16, 16, 0, 16);
+        cbKeep.setChecked(p.getBoolean("mirror_enter_to_buffer", false));
+        cbKeep.setOnCheckedChangeListener((b, c) -> p.edit().putBoolean("mirror_enter_to_buffer", c).commit());
+        l.addView(cbKeep);
+
+        CheckBox cbMin = new CheckBox(this);
+        cbMin.setText("Скрыть верхнее поле (только клавиатура)");
+        cbMin.setTextColor(0xFFF2F2F5);
+        cbMin.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        cbMin.setButtonTintList(tint);
+        cbMin.setPadding(16, 16, 0, 16);
+        cbMin.setChecked(p.getBoolean("hide_top_bar", false));
+        cbMin.setOnCheckedChangeListener((b, c) -> p.edit().putBoolean("hide_top_bar", c).commit());
+        l.addView(cbMin);
+
         int blue = 0xFF4285F4;
         TextView b1 = new TextView(this);
         b1.setText("1. Включить RavenRock в настройках");
